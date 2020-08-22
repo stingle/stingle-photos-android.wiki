@@ -63,8 +63,8 @@ Just to recap. Here is how signup process looks in steps:
 
 # Login
 
-Login operation consists of 2 phases: pre login and login itself.
-App issues request to the server for pre login and sends only entered email address. Server looks up email address in the database and if found returns salt which is required for the app to generate login token.
+Login operation consists of 2 phases: pre-login and login itself.
+App issues request to the server for pre-login and sends only entered email address. Server looks up email address in the database and if found returns salt which is required for the app to generate login token.
 Then app generates login token using Argon2 with moderate difficulty and passing to it entered password and salt received from server. After that app issues second request to login sending email and generated login token. Server hashes login token using SHA512 PBKDF2 and Salt2 (previously saved during the signup process, see Sign Up section). Then it compares that with the value stored in the database and if they match then login is allowed and server issues device specific authentication token. Login response from the server will also include key bundle. Key bundle will contain encrypted private key if user have backed it up during the signup process.
 App receives key bundle, decrypts private key and reencrypts it with key derived from a password using interactive Argon2 and saves it to the app’s private storage for fast unlocking.
 
@@ -130,17 +130,43 @@ To decrypt file app does the following:
 
 # Thumbnails
 
-Each file has its thumbnail. When encrypting file app generates thumbnail for it (if it’s photo then downscaled version of the photo, if it’s video the thumbnail is the first frame of the video). Thumbnails are encrypted exactly the same way as the original files. The only difference is that thumbnail always has the same File ID, File Type, Filename and Video Duration fields as the original file. Having the same File ID helps server to match files with their corresponding thumbnails. Having the same File Type, Filename and Video Duration helps gallery to show thumbnails with video icons and video durations quickly without needing to decrypt original files, which will degrade gallery performance.
+Each file has its thumbnail. When encrypting file app generates thumbnail for it (if it’s photo then downscaled version of the photo, if it’s video the thumbnail is the first frame of the video). Thumbnails are encrypted exactly the same way as the original files. The only difference is that thumbnail always has the same File ID, File Type, Filename and Video Duration fields as the original file. Having the same File ID helps server to match files with their corresponding thumbnails. Having the same File Type, Filename and Video Duration helps gallery to show thumbnails with video icons and video duration quickly without needing to decrypt original files, which will degrade gallery performance.
+
+# Albums
+
+When creating a new album app generates a unique X25519 key pair for the album. Private key is being encrypted with user's public key using crypto_box_seal, public key is kept open in the database. There is also album metadata, which for the moment contains only album name. Album metadata is being encrypted with album's public key. All files in the album are being encrypted with album's public key, instead of user's key. When user wants to read contents of the album, he decrypts album's private key with his own private key, then, having the album's private key he is able to decrypt album files. This construction allows to share albums without ever needing to touch files themselves.
+
+# Sharing
+
+Let's imagine Bob watch to share album Party to Alice. The process looks like this:
+1. Bob connects to API server and gets Alice's public key.
+2. Bob decrypts album's private key with his own private key
+3. Bob encrypts album's private key with Alice's public key
+4. Bob sends last step's result to the API server
+5. API server inserts a new album row in database for Alice.
+6. Next time Alice opens the app, new album info is synced to her device and now she is able to view Party album's contents using her own private key.
+
+Note that Bob wasn't required to reupload files, or even do any operations with them. He just reencrypts the album key and it's done. That's why sharing works so fast.
+
+# API server requests for user actions
+
+When registration of new user is complete, server generates unique X25519 key pair for every user. Public portion of the key is sent to the user's device and public is kept on the server side. 
+
+When user's device makes a request to the API server (which is of course done using TLS), all request data is serialized and the result is encrypted with the server's public key and user's private key using crypto_box_easy authenticated encryption. Server receives the request, decrypts the message using it's private key and user's public key and then executes it. This is a added layer of security on top of standard TLS(https). Using this approach server can guarantee that user who had access to user's private key made the request, plus it's added layer of encryption in case TLS is compromised.
+
+This is only valid for requests that are made while app is unlocked, so app has access to user's private key. For example sync is not encrypted this way, because it should work in background while app is locked. All other requests are encrypted.
 
 # What we as a provider know about you?
 
-We have strived to know as little as possible about you. Information we have is the bare minimum that allows app to function and deliver it’s features. So here is what we can see from the server side.
+We have done everything possible to know as little as we can about you. Information we have is the bare minimum that allows app to function and deliver it’s features. So here is what we can see from the server side.
 
 - Your email
 - Sign up date
 - How much storage are you using
 - What’s your current plan
 - Number of uploaded files
+- Number of albums
+- Number of shared albums
 - Size of encrypted files
 - Number of devices that are currently logged in with your account
 - Have you confirmed your email address or not
